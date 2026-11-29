@@ -23,13 +23,13 @@ GitHub Actions 每天自动构建精简版 EPG（只含你频道单里的频道�
 把播放器配置里的 EPG 地址改成（5 个运营商分组统一）：
 
 ```
-https://你的用户名.github.io/epg/epg.xml.gz
+https://rsmfcs.github.io/epg/epg.xml.gz
 ```
 
 备用（Pages 打不开时试 jsDelivr，有约 12 小时缓存）：
 
 ```
-https://cdn.jsdelivr.net/gh/你的用户名/epg@main/epg.xml.gz
+https://cdn.jsdelivr.net/gh/rsmfcs/epg@main/epg.xml.gz
 ```
 
 ## 频道单变了怎么办
