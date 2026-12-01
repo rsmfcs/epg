@@ -2,11 +2,16 @@ name: Update EPG
 
 on:
   schedule:
-    - cron: "17 */6 * * *"   # UTC 00:17/06:17/12:17/18:17 = 北京时间 08:17/14:17/20:17/02:17
+    - cron: "17 */6 * * *"   # 主任务：北京时间 02:17/08:17/14:17/20:17
+    - cron: "47 */6 * * *"   # 备用补偿：主任务漏触发时，30 分钟后再检查一次
   workflow_dispatch:         # 允许手动触发
 
 permissions:
   contents: write
+
+concurrency:
+  group: epg-scheduled-update
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -20,12 +25,27 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Check whether a recent EPG update already ran
+        id: guard
+        run: |
+          LAST_UPDATE=$(git log -1 --format=%ct -- epg.xml)
+          NOW=$(date +%s)
+          AGE=$((NOW - LAST_UPDATE))
+          if [ "$AGE" -lt 1800 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "A recent EPG update was found (${AGE}s ago); skipping this backup run."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build EPG
+        if: steps.guard.outputs.skip != 'true'
         env:
           M3U_URLS: ""       # 可填直播源地址(逗号分隔), 自动提取频道并更新 channels.txt
         run: python build_epg.py
 
       - name: Commit & Push
+        if: steps.guard.outputs.skip != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
