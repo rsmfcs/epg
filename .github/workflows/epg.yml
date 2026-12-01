@@ -1,6 +1,9 @@
 name: Update EPG
 
 on:
+  push:
+    paths:
+      - ".github/workflows/epg.yml"
   schedule:
     - cron: "17 */6 * * *"   # 主任务：北京时间 02:17/08:17/14:17/20:17
     - cron: "47 */6 * * *"   # 备用补偿：主任务漏触发时，30 分钟后再检查一次
