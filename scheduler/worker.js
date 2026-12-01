@@ -4,7 +4,7 @@
  * Required secret:
  *   GH_TOKEN - fine-grained GitHub token with Actions: Read and write
  *
- * Cron: 17 */6 * * * (UTC) = Beijing 02:17 / 08:17 / 14:17 / 20:17
+ * Cron: minute 17 every 6 hours (UTC) = Beijing 02:17 / 08:17 / 14:17 / 20:17
  */
 const OWNER = "rsmfcs";
 const REPO = "epg";
