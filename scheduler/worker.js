@@ -1,10 +1,15 @@
 /**
- * Cloudflare Worker: external scheduler for rsmfcs/epg.
+ * Cloudflare Worker: independent hourly watchdog for rsmfcs/epg.
  *
  * Required secret:
  *   GH_TOKEN - fine-grained GitHub token with Actions: Read and write
  *
- * Cron: minute 17 every 6 hours (UTC) = Beijing 02:17 / 08:17 / 14:17 / 20:17
+ * Cron:
+ *   57 * * * * UTC (hourly, 10 minutes after the GitHub backup schedule)
+ *
+ * The EPG GitHub workflow keeps its native six-hour primary and +30m backup
+ * schedules. This Worker only dispatches when no successful workflow run
+ * completed in the last six hours and no run is currently active.
  */
 const OWNER = "rsmfcs";
 const REPO = "epg";
@@ -12,11 +17,15 @@ const WORKFLOW = "epg.yml";
 const BRANCH = "main";
 const API = "https://api.github.com";
 
+const SUCCESS_FRESH_MS = 6 * 60 * 60 * 1000;
+const FAILURE_COOLDOWN_MS = 60 * 60 * 1000;
+const ACTIVE_STATUSES = new Set(["queued", "in_progress", "waiting", "requested"]);
+
 async function github(path, env, options = {}) {
-  return fetch(`${API}${path}`, {
+  return fetch(API + path, {
     ...options,
     headers: {
-      Authorization: `Bearer ${env.GH_TOKEN}`,
+      Authorization: "Bearer " + env.GH_TOKEN,
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "epg-external-scheduler",
@@ -25,34 +34,59 @@ async function github(path, env, options = {}) {
   });
 }
 
+function runTimestamp(run) {
+  const parsed = Date.parse(run.updated_at || run.created_at || "");
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 async function dispatchIfNeeded(env) {
   if (!env.GH_TOKEN) throw new Error("Missing Worker secret: GH_TOKEN");
 
-  // Avoid duplicate builds if GitHub's native schedule also happens to fire.
   const runsResponse = await github(
-    `/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/runs?per_page=10`,
+    "/repos/" + OWNER + "/" + REPO + "/actions/workflows/" + WORKFLOW + "/runs?per_page=30",
     env
   );
 
-  if (runsResponse.ok) {
-    const data = await runsResponse.json();
-    const cutoff = Date.now() - 60 * 60 * 1000;
-    const recentScheduledRun = (data.workflow_runs || []).some((run) =>
-      run.event === "schedule" &&
-      run.created_at &&
-      Date.parse(run.created_at) >= cutoff
-    );
+  // Fail closed: do not dispatch blindly when GitHub's run history cannot be read.
+  if (!runsResponse.ok) {
+    const detail = await runsResponse.text();
+    throw new Error("Could not inspect GitHub workflow runs: HTTP " + runsResponse.status + ": " + detail);
+  }
 
-    if (recentScheduledRun) {
-      console.log("Skipped: a native scheduled EPG run started within the last 60 minutes.");
-      return;
-    }
-  } else {
-    console.warn(`Could not inspect recent runs (HTTP ${runsResponse.status}); proceeding with dispatch.`);
+  const data = await runsResponse.json();
+  const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+  const now = Date.now();
+
+  const activeRun = runs.find((run) => ACTIVE_STATUSES.has(run.status));
+  if (activeRun) {
+    console.log("Skipped: EPG workflow is already " + activeRun.status + " (run " + activeRun.run_number + ").");
+    return;
+  }
+
+  const freshSuccess = runs.find((run) =>
+    run.conclusion === "success" &&
+    runTimestamp(run) >= now - SUCCESS_FRESH_MS
+  );
+
+  if (freshSuccess) {
+    console.log("Skipped: a successful EPG workflow completed within the last six hours (run " + freshSuccess.run_number + ").");
+    return;
+  }
+
+  const recentFailure = runs.find((run) =>
+    run.status === "completed" &&
+    run.conclusion &&
+    run.conclusion !== "success" &&
+    runTimestamp(run) >= now - FAILURE_COOLDOWN_MS
+  );
+
+  if (recentFailure) {
+    console.log("Skipped: the latest EPG workflow failed within the last hour (run " + recentFailure.run_number + "); retry will be reconsidered at the next hourly check.");
+    return;
   }
 
   const response = await github(
-    `/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`,
+    "/repos/" + OWNER + "/" + REPO + "/actions/workflows/" + WORKFLOW + "/dispatches",
     env,
     {
       method: "POST",
@@ -62,10 +96,10 @@ async function dispatchIfNeeded(env) {
 
   if (response.status !== 204) {
     const detail = await response.text();
-    throw new Error(`GitHub workflow dispatch failed: HTTP ${response.status}: ${detail}`);
+    throw new Error("GitHub workflow dispatch failed: HTTP " + response.status + ": " + detail);
   }
 
-  console.log(`Dispatched ${OWNER}/${REPO} workflow ${WORKFLOW} on ${BRANCH}.`);
+  console.log("Dispatched " + OWNER + "/" + REPO + " workflow " + WORKFLOW + " on " + BRANCH + " because no successful run completed within six hours.");
 }
 
 export default {
@@ -80,10 +114,13 @@ export default {
 
     return Response.json({
       service: "epg-external-scheduler",
-      repository: `${OWNER}/${REPO}`,
+      repository: OWNER + "/" + REPO,
       workflow: WORKFLOW,
-      cron: "17 */6 * * * UTC",
-      beijing_times: ["02:17", "08:17", "14:17", "20:17"],
+      cron: "57 * * * * UTC",
+      check_interval: "hourly",
+      success_freshness_minutes: 360,
+      failure_retry_cooldown_minutes: 60,
+      beijing_check_time: "每小时第 57 分钟",
       token_configured: Boolean(env.GH_TOKEN),
     });
   },

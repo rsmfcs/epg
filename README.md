@@ -7,7 +7,7 @@
 采用双重触发：
 
 - GitHub Actions 原生定时任务：UTC 每天 00:17、06:17、12:17、18:17（北京时间每天 08:17、14:17、20:17、次日 02:17）。
-- Cloudflare Worker 外部定时器：同一时间检查 GitHub 最近运行记录；若原生定时任务已在过去 60 分钟内启动，则跳过，否则调用 GitHub `workflow_dispatch`。
+- Cloudflare Worker 外部巡检：每小时 UTC 第 57 分钟（北京时间每小时 :57）运行，在 GitHub 主任务 `:17` 和备用任务 `:47` 之后检查。若已有正在运行的任务，或最近 6 小时内有成功完成的构建，则跳过；若超过 6 小时没有成功构建，则调用 GitHub `workflow_dispatch` 补跑。最近 1 小时内刚失败的任务会暂缓重试，避免连续触发。
 
 外部定时器的代码在 `scheduler/worker.js`。GitHub Actions 仍负责运行 `build_epg.py`、提交生成文件并发布 Pages；Worker 不接触节目源或 EPG 文件。
 
@@ -33,13 +33,13 @@
    - Name：`GH_TOKEN`
    - Value：刚才生成的 GitHub Token
 5. 在 Worker 的 **Settings → Triggers → Cron Triggers** 添加：
-   - `17 */6 * * *`
-   - 时区为 UTC；对应北京时间 02:17、08:17、14:17、20:17。
+   - 删除旧的 `17 */6 * * *`，改为只保留 `57 * * * *`。
+   - 时区为 UTC；即北京时间每小时第 57 分钟运行。Worker 会在 GitHub 主任务及 30 分钟备用任务之后检查是否需要补跑。
 6. 保存后，在 Worker 的 **Logs** 中查看后续定时触发记录。
 
 ### 3. 验证
 
-访问 Worker 的默认地址，应返回 JSON，且 `token_configured` 为 `true`。这只验证 Worker 配置，不代表 GitHub 构建已经完成。首次触发后，在仓库 **Actions → Update EPG** 查看是否出现 `workflow_dispatch` 运行。
+访问 Worker 的默认地址，应返回 JSON，其中 `cron` 为 `57 * * * * UTC`、`check_interval` 为 `hourly`，且 `token_configured` 为 `true`。这只验证 Worker 配置，不代表 GitHub 构建已经完成。若检测到最近 6 小时没有成功构建，Worker 会在下一次每小时巡检时触发 `workflow_dispatch`。
 
 如果 GitHub Token 过期或撤销，Worker Logs 会记录 dispatch 失败；更新 Cloudflare Secret 即可恢复。
 
